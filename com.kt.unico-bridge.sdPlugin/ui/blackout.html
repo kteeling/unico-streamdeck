@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="pi.css"></head>
+<body>
+  <label>Button does
+    <select data-setting="mode">
+      <option value="toggle">Toggle on / off</option>
+      <option value="on">Blackout on</option>
+      <option value="off">Blackout off</option>
+    </select>
+  </label>
+  <label>Screen
+    <select data-setting="screen" id="screen"><option value="*">All screens</option></select>
+  </label>
+  <label>Fade time (ms)<input data-setting="fadeMs" type="number" min="0" step="100" placeholder="700"></label>
+  <p class="hint">The button colour shows what this plugin last sent. If someone changes it from the Unico page or the front panel, the button won't know until you press it again.</p>
+  <div id="connection"></div>
+  <script src="pi.js"></script>
+  <script>
+    const sel = document.getElementById("screen");
+    PI.onMessage(m => {
+      if (m.event !== "screens") return;
+      const cur = PI.settings.screen || "*";
+      sel.innerHTML = '<option value="*">All screens</option>' + (m.items || [])
+        .map(s => `<option value="${s.guid}">${String(s.name).replace(/</g, "&lt;")}</option>`).join("");
+      if (![...sel.options].some(o => o.value === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${cur}">${cur} (saved)</option>`);
+      sel.value = cur;
+    });
+    PI.onReady(s => {
+      if (!s.mode) PI.saveSettings({ mode: "toggle", screen: "*" });
+      PI.send({ event: "getScreens" });
+    });
+  </script>
+</body></html>

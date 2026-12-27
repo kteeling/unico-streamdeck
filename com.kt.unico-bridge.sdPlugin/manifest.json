@@ -1,0 +1,109 @@
+{
+  "Name": "NovaStar Unico",
+  "Version": "0.1.0.0",
+  "Author": "kt",
+  "Description": "Trigger NovaStar VX Pro controllers (via the built-in Unico web interface): recall presets, blackout, freeze, and custom Unico requests.",
+  "UUID": "com.kt.unico-bridge",
+  "Icon": "imgs/plugin",
+  "Category": "NovaStar Unico",
+  "CategoryIcon": "imgs/category",
+  "CodePath": "bin/plugin.js",
+  "SDKVersion": 2,
+  "Nodejs": {
+    "Version": "24",
+    "Debug": "enabled"
+  },
+  "OS": [
+    {
+      "Platform": "mac",
+      "MinimumVersion": "12"
+    },
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Software": {
+    "MinimumVersion": "7.1"
+  },
+  "Actions": [
+    {
+      "UUID": "com.kt.unico-bridge.preset",
+      "Name": "Recall Preset",
+      "Tooltip": "Load a preset on the VX Pro",
+      "Icon": "imgs/preset",
+      "PropertyInspectorPath": "ui/preset.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/preset-key",
+          "TitleAlignment": "bottom"
+        }
+      ]
+    },
+    {
+      "UUID": "com.kt.unico-bridge.blackout",
+      "Name": "Blackout",
+      "Tooltip": "Fade the LED screen to black and back",
+      "Icon": "imgs/blackout",
+      "PropertyInspectorPath": "ui/blackout.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "imgs/blackout-off",
+          "Title": "Blackout",
+          "TitleAlignment": "bottom"
+        },
+        {
+          "Image": "imgs/blackout-on",
+          "Title": "BLACK",
+          "TitleAlignment": "bottom"
+        }
+      ]
+    },
+    {
+      "UUID": "com.kt.unico-bridge.freeze",
+      "Name": "Freeze",
+      "Tooltip": "Freeze and unfreeze the LED screen",
+      "Icon": "imgs/freeze",
+      "PropertyInspectorPath": "ui/freeze.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "imgs/freeze-off",
+          "Title": "Freeze",
+          "TitleAlignment": "bottom"
+        },
+        {
+          "Image": "imgs/freeze-on",
+          "Title": "FROZEN",
+          "TitleAlignment": "bottom"
+        }
+      ]
+    },
+    {
+      "UUID": "com.kt.unico-bridge.custom",
+      "Name": "Custom Unico Request",
+      "Tooltip": "Send any Unico request, e.g. an input switch copied from the Unico web page",
+      "Icon": "imgs/custom",
+      "PropertyInspectorPath": "ui/custom.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/custom-key",
+          "TitleAlignment": "bottom"
+        }
+      ]
+    }
+  ]
+}

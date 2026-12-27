@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="pi.css"></head>
+<body>
+  <label>Method
+    <select data-setting="method"><option>POST</option><option>PUT</option><option>GET</option></select>
+  </label>
+  <label>Path<input data-setting="path" placeholder="/unico/v1/ucenter/…"></label>
+  <label>Needs login<input data-setting="withLogin" type="checkbox"></label>
+  <label style="grid-template-columns:1fr">JSON body
+    <textarea data-setting="body" placeholder='{"example": 1}'></textarea>
+  </label>
+  <p class="hint">
+    Use this for things Unico has no simple command for, like switching a layer's input.
+    In the Unico web page on your computer, open the browser's developer tools (Network tab),
+    make the change once, then copy that request's path and JSON body here.
+    <code>{{sn}}</code> in the body is replaced with the controller's serial number.
+    Tick <b>Needs login</b> for paths outside <code>/unico/v1/ucenter/</code>.
+  </p>
+  <div id="connection"></div>
+  <script src="pi.js"></script>
+  <script>PI.onReady(s => { if (!s.method) PI.saveSettings({ method: "POST" }); });</script>
+</body></html>

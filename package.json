@@ -1,0 +1,26 @@
+{
+  "name": "unico-streamdeck",
+  "version": "0.1.0",
+  "description": "Stream Deck plugin for NovaStar VX Pro controllers via Unico",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "build": "esbuild src/plugin.ts --bundle --platform=node --target=node20 --format=esm --outfile=com.kt.unico-bridge.sdPlugin/bin/plugin.js --banner:js=\"import{createRequire}from'module';const require=createRequire(import.meta.url);\"",
+    "watch": "npm run build -- --watch",
+    "pack": "npm run build && npx @elgato/cli pack com.kt.unico-bridge.sdPlugin --force"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@elgato/streamdeck": "^3.0.9",
+    "@elgato/utils": "^0.7.2"
+  },
+  "devDependencies": {
+    "@elgato/cli": "^1.10.8",
+    "@elgato/schemas": "^0.7.1",
+    "@types/node": "^20.19.43",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  },
+  "private": true,
+  "type": "module"
+}

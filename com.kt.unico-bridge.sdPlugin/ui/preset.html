@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="pi.css"></head>
+<body>
+  <label>Preset
+    <select id="preset"><option value="">Loading…</option></select>
+  </label>
+  <div class="row indent"><button type="button" id="refresh">Refresh list</button><span id="msg" class="hint"></span></div>
+  <p class="hint">The button title is set to the preset name; you can change it in the Title box above.</p>
+  <div id="connection"></div>
+  <script src="pi.js"></script>
+  <script>
+    const sel = document.getElementById("preset"), msg = document.getElementById("msg");
+    let presets = [];
+    function render() {
+      const cur = PI.settings.preset && PI.settings.preset.guid;
+      sel.innerHTML = '<option value="">— choose a preset —</option>' + presets
+        .map(p => `<option value="${p.guid}">${p.serial != null ? p.serial + ". " : ""}${(p.name || p.guid).replace(/</g, "&lt;")}</option>`).join("");
+      if (cur && !presets.some(p => p.guid === cur) && PI.settings.presetName)
+        sel.insertAdjacentHTML("beforeend", `<option value="${cur}">${PI.settings.presetName} (saved)</option>`);
+      sel.value = cur || "";
+    }
+    function load() { msg.textContent = "Loading…"; msg.className = "hint"; PI.send({ event: "getPresets" }); }
+    PI.onMessage(m => {
+      if (m.event === "presets") { presets = m.items || []; msg.textContent = `${presets.length} preset(s)`; render(); }
+      if (m.event === "error") { msg.textContent = m.message; msg.className = "hint err"; render(); }
+      if (m.event === "testResult" && m.ok) load();
+    });
+    sel.addEventListener("change", () => {
+      const p = presets.find(x => x.guid === sel.value);
+      if (p) PI.saveSettings({ preset: p, presetName: p.name || "" });
+    });
+    document.getElementById("refresh").addEventListener("click", load);
+    PI.onReady(() => { render(); load(); });
+  </script>
+</body></html>
