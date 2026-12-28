@@ -26,7 +26,14 @@ const unico = http.createServer((req, res) => {
 			if (json.username !== "admin" || Buffer.from(json.password, "base64").toString() !== "secret") return send({ code: 1001, msg: "bad password" });
 			return send(ok({ token: TOKEN }));
 		}
+		// STRICT=1 mimics newer Unico firmware: /ucenter routes (other than device-list) need proxy headers.
+		if (process.env.STRICT && req.url.startsWith("/unico/v1/ucenter/") && !req.url.startsWith("/unico/v1/ucenter/device-list") && !proxied)
+			return send({ code: 500, data: "请在headers中传入你要代理的IP", message: "failed" });
 		if (req.url.startsWith("/unico/v1/ucenter/device-list")) return send(ok({ list: [{ SN: "VX-SN-42", name: "VX1000 Pro", ip: "127.0.0.1" }] }));
+		if (req.url.startsWith("/unico/v1/ucenter/screen/normal-screen")) {
+			const want = process.env.STRICT ? "defaultProject-nova" : "defaultProject-vx";
+			if (!req.url.includes(`projectId=${want}`)) return send(ok({ list: [] }));
+		}
 		if (req.url.startsWith("/unico/v1/ucenter/screen/normal-screen")) return send(ok({ list: [{ guid: "s-A", name: "Main" }, { guid: "s-B", name: "Side" }] }));
 		if (req.url === "/unico/v1/preset") {
 			if (!proxied || req.headers.authorization !== TOKEN) return send({ code: 401, msg: "unauthorized" }, 401);

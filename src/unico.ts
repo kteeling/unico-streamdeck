@@ -44,16 +44,24 @@ export interface Device {
 interface UnicoResponse {
 	status: number;
 	body: string;
-	json: { code?: number; msg?: string; data?: any } | null;
+	json: { code?: number; msg?: string; message?: string; data?: any } | null;
 }
 
 export class UnicoError extends Error {}
 
 const DEVICE_PROXY_PORT = 8088; // Unico proxies authenticated calls to the device on 8088
 
+/** Unico's reply when a route needs the proxy headers: "please pass the IP to proxy in the headers". */
+function isMissingProxyHeaders(r: UnicoResponse): boolean {
+	const d = r.json?.data;
+	return !!r.json && r.json.code !== 0 && typeof d === "string" && d.includes("代理的IP");
+}
+
 export class UnicoClient {
 	private token: string | null = null;
 	private sn: string | null = null;
+	/** Some Unico versions also want proxy headers (and a login) on the /ucenter routes. */
+	private ucenterNeedsProxy = false;
 
 	constructor(private conn: ConnectionSettings) {}
 
@@ -64,6 +72,8 @@ export class UnicoClient {
 		if (changed) {
 			this.token = null;
 			this.sn = null;
+			this.ucenterNeedsProxy = false;
+			this.projectId = null;
 		}
 	}
 
@@ -122,7 +132,7 @@ export class UnicoClient {
 
 	private check(r: UnicoResponse, what: string): any {
 		if (!r.json || r.json.code !== 0) {
-			const msg = r.json?.msg ?? r.body.slice(0, 200);
+			const msg = r.json?.msg ?? (typeof r.json?.data === "string" ? `${r.json.message ?? ""} ${r.json.data}`.trim() : r.body.slice(0, 200));
 			throw new UnicoError(`${what} failed (HTTP ${r.status}): ${msg}`);
 		}
 		return r.json.data;
@@ -159,8 +169,22 @@ export class UnicoClient {
 		throw new UnicoError(`${what}: not authorized`);
 	}
 
+	/**
+	 * Call a /ucenter route. These work without proxy headers or a login on the firmware the
+	 * community module was tested on; newer Unico versions refuse them with "请在headers中传入你要代理的IP",
+	 * so on that reply we switch to sending proxy headers + login for every /ucenter call.
+	 */
+	private async open(method: string, path: string, body?: unknown, what = "Request"): Promise<UnicoResponse> {
+		if (!this.ucenterNeedsProxy) {
+			const r = await this.request(method, path, body);
+			if (!isMissingProxyHeaders(r)) return r;
+			this.ucenterNeedsProxy = true;
+		}
+		return this.authed(method, path, body, what);
+	}
+
 	async devices(): Promise<Device[]> {
-		const r = await this.request("GET", "/unico/v1/ucenter/device-list?clientType=0");
+		const r = await this.open("GET", "/unico/v1/ucenter/device-list?clientType=0", undefined, "Device list");
 		return this.check(r, "Device list")?.list ?? [];
 	}
 
@@ -175,9 +199,30 @@ export class UnicoClient {
 		return sn;
 	}
 
+	/**
+	 * Unico's project ID differs by hardware: the community module's VX Pro used "defaultProject-vx",
+	 * kt's controllers export "defaultProject-nova". Try each and remember the first that lists screens.
+	 */
+	private projectId: string | null = null;
+	private static readonly PROJECT_IDS = ["defaultProject-nova", "defaultProject-vx"];
+
 	async screens(): Promise<Screen[]> {
-		const r = await this.request("GET", "/unico/v1/ucenter/screen/normal-screen?projectId=defaultProject-vx");
-		return this.check(r, "Screen list")?.list ?? [];
+		const ids = this.projectId ? [this.projectId] : UnicoClient.PROJECT_IDS;
+		let lastError: unknown = null;
+		for (const id of ids) {
+			try {
+				const r = await this.open("GET", `/unico/v1/ucenter/screen/normal-screen?projectId=${encodeURIComponent(id)}`, undefined, "Screen list");
+				const list: Screen[] = this.check(r, "Screen list")?.list ?? [];
+				if (list.length || ids.length === 1) {
+					this.projectId = id;
+					return list;
+				}
+			} catch (e) {
+				lastError = e;
+			}
+		}
+		if (lastError) throw lastError;
+		return [];
 	}
 
 	async presets(): Promise<Preset[]> {
@@ -213,17 +258,17 @@ export class UnicoClient {
 				},
 			},
 		];
-		this.check(await this.request("POST", "/unico/v1/ucenter/preset/apply", body), "Preset recall");
+		this.check(await this.open("POST", "/unico/v1/ucenter/preset/apply", body, "Preset recall"), "Preset recall");
 	}
 
 	async fadeToBlack(screenGuids: string[], enable: boolean, timeMs = 700): Promise<void> {
 		const body = { ftb: { enable: enable ? 1 : 0, time: timeMs }, screenGuidList: screenGuids };
-		this.check(await this.request("POST", "/unico/v1/ucenter/screen/ftb", body), "Blackout");
+		this.check(await this.open("POST", "/unico/v1/ucenter/screen/ftb", body, "Blackout"), "Blackout");
 	}
 
 	async freeze(screenGuids: string[], enable: boolean): Promise<void> {
 		const body = { freeze: enable ? 1 : 0, screenGuidList: screenGuids };
-		this.check(await this.request("POST", "/unico/v1/ucenter/screen/freeze", body), "Freeze");
+		this.check(await this.open("POST", "/unico/v1/ucenter/screen/freeze", body, "Freeze"), "Freeze");
 	}
 
 	/**
@@ -242,7 +287,7 @@ export class UnicoClient {
 				throw new UnicoError("Request body isn't valid JSON");
 			}
 		}
-		const r = withLogin ? await this.authed(method, path, body, "Custom request") : await this.request(method, path, body);
+		const r = withLogin ? await this.authed(method, path, body, "Custom request") : await this.open(method, path, body, "Custom request");
 		if (r.status >= 400 || (r.json && typeof r.json.code === "number" && r.json.code !== 0)) {
 			throw new UnicoError(`Custom request failed (HTTP ${r.status}): ${r.json?.msg ?? r.body.slice(0, 200)}`);
 		}
