@@ -32,9 +32,35 @@ async function loadGlobals(): Promise<void> {
 	client.configure(toConn(await streamDeck.settings.getGlobalSettings<GlobalSettings>()));
 }
 
+// ---------- processors ----------
+// A button's "device" setting: "" = the processor at the connection IP, an IP = that processor
+// (reached through Unico on the connection IP), "*" = every processor Unico lists.
+
+async function targets(device: string | undefined): Promise<{ label: string; c: UnicoClient }[]> {
+	if (device === "*") {
+		const list = await client.processors();
+		if (!list.length) throw new Error("Unico lists no processors");
+		return list.map((p) => ({ label: p.name, c: client.forDevice(p.ip) }));
+	}
+	return [{ label: device || "main processor", c: client.forDevice(device) }];
+}
+
+/** Run fn on each target; succeed if all do, otherwise report which failed. */
+async function onEach(device: string | undefined, fn: (c: UnicoClient, label: string) => Promise<void>): Promise<void> {
+	const errors: string[] = [];
+	for (const t of await targets(device)) {
+		try {
+			await fn(t.c, t.label);
+		} catch (e) {
+			errors.push(`${t.label}: ${(e as Error).message}`);
+		}
+	}
+	if (errors.length) throw new Error(errors.join("; "));
+}
+
 // ---------- messages from the property inspector ----------
 
-type PiMessage = { event: string };
+type PiMessage = { event: string; device?: string };
 
 async function handlePi(ev: SendToPluginEvent<JsonValue, JsonObject>): Promise<boolean> {
 	const msg = ev.payload as PiMessage | null;
@@ -44,19 +70,49 @@ async function handlePi(ev: SendToPluginEvent<JsonValue, JsonObject>): Promise<b
 		await loadGlobals();
 		switch (msg.event) {
 			case "test": {
-				const sn = await client.deviceSn();
-				const screens = await client.screens();
-				await client.login();
-				await reply({ event: "testResult", ok: true, message: `Connected to ${sn} · ${screens.length} screen(s)` });
+				await client.deviceSn();
+				const parts: string[] = [];
+				for (const p of await client.processors()) {
+					try {
+						const c = client.forDevice(p.ip);
+						await c.login();
+						const n = (await c.screens()).length;
+						parts.push(`${p.name} ✓ ${n} screen(s)`);
+					} catch (e) {
+						parts.push(`${p.name} ✗ ${(e as Error).message}`);
+					}
+				}
+				const ok = parts.length > 0 && parts.every((x) => x.includes("✓"));
+				await reply({ event: "testResult", ok, message: parts.join(" · ") || "Connected, but Unico lists no processors" });
+				return true;
+			}
+			case "getProcessors": {
+				const items = (await client.processors()).map((p) => ({ ip: p.ip, name: p.name }));
+				await reply({ event: "processors", items, main: client.mainHost });
 				return true;
 			}
 			case "getPresets": {
-				const items = (await client.presets()).map((p) => JSON.parse(JSON.stringify(p)) as JsonObject);
+				let items: JsonObject[];
+				if (msg.device === "*") {
+					// Union by name: an "all processors" preset button recalls the same-named preset on each.
+					const names = new Map<string, JsonObject>();
+					for (const t of await targets("*")) {
+						try {
+							for (const p of await t.c.presets()) if (p.name && !names.has(p.name)) names.set(p.name, { guid: `name:${p.name}`, name: p.name });
+						} catch (e) {
+							log.warn(`Preset list from ${t.label} failed: ${(e as Error).message}`);
+						}
+					}
+					items = [...names.values()];
+				} else {
+					items = (await client.forDevice(msg.device).presets()).map((p) => JSON.parse(JSON.stringify(p)) as JsonObject);
+				}
 				await reply({ event: "presets", items });
 				return true;
 			}
 			case "getScreens": {
-				const items = (await client.screens()).map((s) => ({ guid: s.guid, name: s.name ?? s.guid }));
+				const items =
+					msg.device === "*" ? [] : (await client.forDevice(msg.device).screens()).map((s) => ({ guid: s.guid, name: s.name ?? s.guid }));
 				await reply({ event: "screens", items });
 				return true;
 			}
@@ -94,28 +150,37 @@ function nextValue(state: Map<string, boolean>, screen: string, mode: Mode): boo
 	return !(state.get(screen) ?? false);
 }
 
-function remember(state: Map<string, boolean>, screen: string, on: boolean): void {
-	if (screen === "*") {
-		for (const k of state.keys()) state.set(k, on);
-	} else {
-		// If "all screens" was on and one screen turns off, "all" is no longer accurate.
-		if (!on) state.set("*", false);
+function remember(state: Map<string, boolean>, key: string, on: boolean): void {
+	const [device, screen] = key.split("|");
+	if (device === "*") {
+		for (const k of state.keys()) state.set(k, on); // every processor, every screen
+	} else if (screen === "*") {
+		for (const k of state.keys()) if (k.startsWith(`${device}|`)) state.set(k, on);
+		if (!on) state.set("*|*", false);
+	} else if (!on) {
+		// If "all" was on and one screen turns off, "all" is no longer accurate.
+		state.set(`${device}|*`, false);
+		state.set("*|*", false);
 	}
-	state.set(screen, on);
+	state.set(key, on);
+}
+
+/** State key for a button: processor + screen. */
+function stateKey(device: string | undefined, screen: string | undefined): string {
+	return `${device || ""}|${screen || "*"}`;
 }
 
 async function paint(action: SingletonAction<JsonObject>, state: Map<string, boolean>): Promise<void> {
 	for (const a of action.actions) {
 		if (!a.isKey()) continue;
 		const s = await a.getSettings();
-		const screen = (s.screen as string) || "*";
-		await a.setState(state.get(screen) ? 1 : 0);
+		await a.setState(state.get(stateKey(s.device as string, s.screen as string)) ? 1 : 0);
 	}
 }
 
 // ---------- actions ----------
 
-type PresetSettings = { preset?: JsonObject; presetName?: string };
+type PresetSettings = { preset?: JsonObject; presetName?: string; device?: string };
 
 class RecallPreset extends SingletonAction<PresetSettings> {
 	override readonly manifestId = `${PLUGIN}.preset`;
@@ -127,16 +192,34 @@ class RecallPreset extends SingletonAction<PresetSettings> {
 
 	override async onKeyDown(ev: KeyDownEvent<PresetSettings>): Promise<void> {
 		const saved = ev.payload.settings.preset as unknown as Preset | undefined;
+		const device = ev.payload.settings.device;
 		await run(ev.action as KeyAction<JsonObject>, "Recall preset", async () => {
 			if (!saved?.guid) throw new Error("Pick a preset in the button's settings");
+			if (device === "*") {
+				// Recall the preset with this name on every processor that has one.
+				let hits = 0;
+				await onEach("*", async (c, label) => {
+					const p = (await c.presets()).find((x) => x.name === saved.name);
+					if (!p) {
+						log.info(`${label} has no preset named ${saved.name}; skipped`);
+						return;
+					}
+					await c.applyPreset(p);
+					hits++;
+				});
+				if (!hits) throw new Error(`No processor has a preset named ${saved.name}`);
+				log.info(`Recalled preset ${saved.name} on ${hits} processor(s)`);
+				return;
+			}
+			const c = client.forDevice(device);
 			// Refresh the preset details in case it was edited on the controller.
 			let preset = saved;
 			try {
-				preset = (await client.presets()).find((p) => p.guid === saved.guid) ?? saved;
+				preset = (await c.presets()).find((p) => p.guid === saved.guid) ?? saved;
 			} catch (e) {
 				log.warn(`Using saved preset details (${(e as Error).message})`);
 			}
-			await client.applyPreset(preset);
+			await c.applyPreset(preset);
 			log.info(`Recalled preset ${preset.name ?? preset.guid}`);
 		});
 	}
@@ -146,7 +229,7 @@ class RecallPreset extends SingletonAction<PresetSettings> {
 	}
 }
 
-type ToggleSettings = { mode?: Mode; screen?: string; fadeMs?: number | string };
+type ToggleSettings = { mode?: Mode; screen?: string; fadeMs?: number | string; device?: string };
 
 class Blackout extends SingletonAction<ToggleSettings> {
 	override readonly manifestId = `${PLUGIN}.blackout`;
@@ -156,11 +239,12 @@ class Blackout extends SingletonAction<ToggleSettings> {
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<ToggleSettings>): Promise<void> {
-		const { mode = "toggle", screen = "*", fadeMs = 700 } = ev.payload.settings;
-		const on = nextValue(ftbState, screen, mode);
+		const { mode = "toggle", screen = "*", fadeMs = 700, device } = ev.payload.settings;
+		const key = stateKey(device, device === "*" ? "*" : screen);
+		const on = nextValue(ftbState, key, mode);
 		await run(ev.action as KeyAction<JsonObject>, "Blackout", async () => {
-			await client.fadeToBlack(await client.resolveScreens(screen), on, Number(fadeMs) || 0);
-			remember(ftbState, screen, on);
+			await onEach(device, async (c) => c.fadeToBlack(await c.resolveScreens(device === "*" ? "*" : screen), on, Number(fadeMs) || 0));
+			remember(ftbState, key, on);
 			log.info(`Blackout ${on ? "ON" : "OFF"} (${screen === "*" ? "all screens" : screen})`);
 		});
 		await paint(this as unknown as SingletonAction<JsonObject>, ftbState);
@@ -179,11 +263,12 @@ class Freeze extends SingletonAction<ToggleSettings> {
 	}
 
 	override async onKeyDown(ev: KeyDownEvent<ToggleSettings>): Promise<void> {
-		const { mode = "toggle", screen = "*" } = ev.payload.settings;
-		const on = nextValue(freezeState, screen, mode);
+		const { mode = "toggle", screen = "*", device } = ev.payload.settings;
+		const key = stateKey(device, device === "*" ? "*" : screen);
+		const on = nextValue(freezeState, key, mode);
 		await run(ev.action as KeyAction<JsonObject>, "Freeze", async () => {
-			await client.freeze(await client.resolveScreens(screen), on);
-			remember(freezeState, screen, on);
+			await onEach(device, async (c) => c.freeze(await c.resolveScreens(device === "*" ? "*" : screen), on));
+			remember(freezeState, key, on);
 			log.info(`Freeze ${on ? "ON" : "OFF"} (${screen === "*" ? "all screens" : screen})`);
 		});
 		await paint(this as unknown as SingletonAction<JsonObject>, freezeState);
@@ -194,18 +279,20 @@ class Freeze extends SingletonAction<ToggleSettings> {
 	}
 }
 
-type RawSettings = { method?: string; path?: string; body?: string; withLogin?: boolean };
+type RawSettings = { method?: string; path?: string; body?: string; withLogin?: boolean; device?: string };
 
 /** Sends any Unico request, e.g. an input switch copied from the Unico web page. */
 class CustomRequest extends SingletonAction<RawSettings> {
 	override readonly manifestId = `${PLUGIN}.custom`;
 
 	override async onKeyDown(ev: KeyDownEvent<RawSettings>): Promise<void> {
-		const { method = "POST", path = "", body = "", withLogin = false } = ev.payload.settings;
+		const { method = "POST", path = "", body = "", withLogin = false, device } = ev.payload.settings;
 		await run(ev.action as KeyAction<JsonObject>, "Custom request", async () => {
 			if (!path.trim()) throw new Error("Set the request path in the button's settings");
-			const res = await client.raw(method.toUpperCase(), path.trim(), body, !!withLogin);
-			log.info(`${method} ${path} → ${res.slice(0, 200)}`);
+			await onEach(device, async (c, label) => {
+				const res = await c.raw(method.toUpperCase(), path.trim(), body, !!withLogin);
+				log.info(`${label}: ${method} ${path} → ${res.slice(0, 200)}`);
+			});
 		});
 	}
 

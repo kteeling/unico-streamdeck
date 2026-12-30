@@ -8,16 +8,17 @@
 	let globals = {};
 	const listeners = [];
 	const ready = [];
+	const deviceListeners = [];
 
 	const CONNECTION_HTML = `
 <details class="conn" id="conn-details">
   <summary>Controller connection <span id="conn-status"></span></summary>
-  <label>Controller IP<input data-global="host" placeholder="192.168.0.10"></label>
+  <label>Unico IP<input data-global="host" placeholder="10.0.15.23"></label>
   <label>Unico port<input data-global="port" placeholder="19999" inputmode="numeric"></label>
   <label>Username<input data-global="username" placeholder="admin"></label>
   <label>Password<input data-global="password" type="password" placeholder="123456 (default)"></label>
   <div class="row"><button type="button" id="conn-test">Test connection</button><span id="conn-result" class="hint"></span></div>
-  <p class="hint">Shared by every NovaStar Unico button. Same login you use for the Unico web page.</p>
+  <p class="hint">Shared by every NovaStar Unico button. Use the IP in your Unico web page address; other processors Unico manages are picked per button under Processor.</p>
 </details>`;
 
 	function value(el) {
@@ -51,6 +52,13 @@
 		onReady(fn) {
 			ready.push(fn);
 		},
+		/** Called with the new processor setting ("" | ip | "*") when the Processor menu changes. */
+		onDevice(fn) {
+			deviceListeners.push(fn);
+		},
+		get device() {
+			return settings.device || "";
+		},
 	};
 	window.PI = PI;
 
@@ -58,7 +66,10 @@
 		document.querySelectorAll("[data-setting]").forEach((el) => {
 			const key = el.dataset.setting;
 			fill(el, settings[key]);
-			el.addEventListener("change", () => PI.saveSettings({ [key]: value(el) }));
+			el.addEventListener("change", () => {
+				PI.saveSettings({ [key]: value(el) });
+				if (key === "device") deviceListeners.forEach((fn) => fn(value(el)));
+			});
 		});
 		document.querySelectorAll("[data-global]").forEach((el) => {
 			el.addEventListener("change", () => {
@@ -82,7 +93,24 @@
 		if (!globals.host) document.getElementById("conn-details")?.setAttribute("open", "");
 	}
 
+	// Processor menu: <select id="device" data-setting="device"> on pages that have one.
+	function fillProcessors(items, main) {
+		const sel = document.getElementById("device");
+		if (!sel) return;
+		const esc = (t) => String(t).replace(/</g, "&lt;");
+		const cur = settings.device || "";
+		const mainItem = items.find((p) => p.ip === main);
+		let html = `<option value="">${mainItem ? esc(mainItem.name) + " (" + esc(main) + ")" : "Connection IP"}</option>`;
+		for (const p of items) if (p.ip !== main) html += `<option value="${esc(p.ip)}">${esc(p.name)} (${esc(p.ip)})</option>`;
+		if (items.length > 1) html += `<option value="*">All processors</option>`;
+		sel.innerHTML = html;
+		if (cur && ![...sel.options].some((o) => o.value === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)} (saved)</option>`);
+		sel.value = cur;
+	}
+
 	PI.onMessage((msg) => {
+		if (msg.event === "processors") fillProcessors(msg.items || [], msg.main);
+		if (msg.event === "testResult" && document.getElementById("device")) PI.send({ event: "getProcessors" });
 		if (msg.event === "testResult") {
 			const r = document.getElementById("conn-result");
 			r.textContent = msg.message;
@@ -104,6 +132,7 @@
 		ws.onopen = () => {
 			sendRaw({ event: registerEvent, uuid });
 			sendRaw({ event: "getGlobalSettings", context: uuid });
+			if (document.getElementById("device")) sendRaw({ event: "sendToPlugin", action, context: uuid, payload: { event: "getProcessors" } });
 			ready.forEach((fn) => fn(settings));
 		};
 		ws.onmessage = (e) => {

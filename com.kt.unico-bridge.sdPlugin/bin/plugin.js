@@ -25062,10 +25062,17 @@ function isMissingProxyHeaders(r) {
   return !!r.json && r.json.code !== 0 && typeof d === "string" && d.includes("\u4EE3\u7406\u7684IP");
 }
 var UnicoClient = class _UnicoClient {
-  constructor(conn) {
+  /**
+   * @param deviceIp the processor to control. Unico (at conn.host) forwards each call to the
+   *   processor named in the "ip" header, so one Unico can drive several processors.
+   *   Defaults to conn.host, i.e. the processor Unico itself runs on.
+   */
+  constructor(conn, deviceIp = null) {
     this.conn = conn;
+    this.deviceIp = deviceIp;
   }
   conn;
+  deviceIp;
   token = null;
   sn = null;
   /** Some Unico versions also want proxy headers (and a login) on the /ucenter routes. */
@@ -25078,11 +25085,31 @@ var UnicoClient = class _UnicoClient {
    */
   api = null;
   g4aScreens = /* @__PURE__ */ new Map();
+  children = /* @__PURE__ */ new Map();
+  /** A client for another processor reached through the same Unico. "" means the main one. */
+  forDevice(ip) {
+    if (!ip || ip === this.conn.host) return this;
+    let c = this.children.get(ip);
+    if (!c) {
+      c = new _UnicoClient(this.conn, ip);
+      this.children.set(ip, c);
+    }
+    return c;
+  }
+  get targetIp() {
+    return this.deviceIp || this.conn.host;
+  }
+  /** Processors Unico knows about (from its device list). */
+  async processors() {
+    return (await this.devices()).filter((d) => d.ip).map((d) => ({ ip: String(d.ip), name: String(d.deviceName ?? d.name ?? d.ip), sn: String(d.SN ?? d.sn ?? "") }));
+  }
   /** Replace connection settings; drops any cached login. */
   configure(conn) {
     const changed = JSON.stringify(conn) !== JSON.stringify(this.conn);
     this.conn = conn;
+    for (const c of this.children.values()) c.configure(conn);
     if (changed) {
+      this.children.clear();
       this.token = null;
       this.sn = null;
       this.ucenterNeedsProxy = false;
@@ -25091,12 +25118,15 @@ var UnicoClient = class _UnicoClient {
       this.g4aScreens.clear();
     }
   }
+  get mainHost() {
+    return this.conn.host;
+  }
   get configured() {
     return !!this.conn.host;
   }
   proxyHeaders() {
     return {
-      ip: this.conn.host,
+      ip: this.targetIp,
       port: String(DEVICE_PROXY_PORT),
       protocol: "http",
       clienttype: "0"
@@ -25202,7 +25232,8 @@ var UnicoClient = class _UnicoClient {
   async deviceSn() {
     if (this.sn) return this.sn;
     const list = await this.devices();
-    const match = list.find((d) => d.ip === this.conn.host) ?? list[0];
+    const match = list.find((d) => d.ip === this.targetIp) ?? (this.deviceIp ? void 0 : list[0]);
+    if (!match) throw new UnicoError(`Unico doesn't list a processor at ${this.targetIp}`);
     const sn = match?.SN ?? match?.sn;
     if (!sn) throw new UnicoError("Couldn't find the controller's serial number in Unico's device list");
     const protocols = Array.isArray(match?.protocols) ? match.protocols : [];
@@ -25374,6 +25405,25 @@ dist_default.settings.onDidReceiveGlobalSettings((ev) => client.configure(toConn
 async function loadGlobals() {
   client.configure(toConn(await dist_default.settings.getGlobalSettings()));
 }
+async function targets2(device) {
+  if (device === "*") {
+    const list = await client.processors();
+    if (!list.length) throw new Error("Unico lists no processors");
+    return list.map((p) => ({ label: p.name, c: client.forDevice(p.ip) }));
+  }
+  return [{ label: device || "main processor", c: client.forDevice(device) }];
+}
+async function onEach(device, fn) {
+  const errors = [];
+  for (const t of await targets2(device)) {
+    try {
+      await fn(t.c, t.label);
+    } catch (e) {
+      errors.push(`${t.label}: ${e.message}`);
+    }
+  }
+  if (errors.length) throw new Error(errors.join("; "));
+}
 async function handlePi(ev) {
   const msg = ev.payload;
   if (!msg || typeof msg !== "object") return false;
@@ -25382,19 +25432,47 @@ async function handlePi(ev) {
     await loadGlobals();
     switch (msg.event) {
       case "test": {
-        const sn = await client.deviceSn();
-        const screens = await client.screens();
-        await client.login();
-        await reply({ event: "testResult", ok: true, message: `Connected to ${sn} \xB7 ${screens.length} screen(s)` });
+        await client.deviceSn();
+        const parts = [];
+        for (const p of await client.processors()) {
+          try {
+            const c = client.forDevice(p.ip);
+            await c.login();
+            const n = (await c.screens()).length;
+            parts.push(`${p.name} \u2713 ${n} screen(s)`);
+          } catch (e) {
+            parts.push(`${p.name} \u2717 ${e.message}`);
+          }
+        }
+        const ok = parts.length > 0 && parts.every((x) => x.includes("\u2713"));
+        await reply({ event: "testResult", ok, message: parts.join(" \xB7 ") || "Connected, but Unico lists no processors" });
+        return true;
+      }
+      case "getProcessors": {
+        const items = (await client.processors()).map((p) => ({ ip: p.ip, name: p.name }));
+        await reply({ event: "processors", items, main: client.mainHost });
         return true;
       }
       case "getPresets": {
-        const items = (await client.presets()).map((p) => JSON.parse(JSON.stringify(p)));
+        let items;
+        if (msg.device === "*") {
+          const names = /* @__PURE__ */ new Map();
+          for (const t of await targets2("*")) {
+            try {
+              for (const p of await t.c.presets()) if (p.name && !names.has(p.name)) names.set(p.name, { guid: `name:${p.name}`, name: p.name });
+            } catch (e) {
+              log.warn(`Preset list from ${t.label} failed: ${e.message}`);
+            }
+          }
+          items = [...names.values()];
+        } else {
+          items = (await client.forDevice(msg.device).presets()).map((p) => JSON.parse(JSON.stringify(p)));
+        }
         await reply({ event: "presets", items });
         return true;
       }
       case "getScreens": {
-        const items = (await client.screens()).map((s) => ({ guid: s.guid, name: s.name ?? s.guid }));
+        const items = msg.device === "*" ? [] : (await client.forDevice(msg.device).screens()).map((s) => ({ guid: s.guid, name: s.name ?? s.guid }));
         await reply({ event: "screens", items });
         return true;
       }
@@ -25425,20 +25503,27 @@ function nextValue(state, screen, mode) {
   if (mode === "off") return false;
   return !(state.get(screen) ?? false);
 }
-function remember(state, screen, on) {
-  if (screen === "*") {
+function remember(state, key, on) {
+  const [device, screen] = key.split("|");
+  if (device === "*") {
     for (const k of state.keys()) state.set(k, on);
-  } else {
-    if (!on) state.set("*", false);
+  } else if (screen === "*") {
+    for (const k of state.keys()) if (k.startsWith(`${device}|`)) state.set(k, on);
+    if (!on) state.set("*|*", false);
+  } else if (!on) {
+    state.set(`${device}|*`, false);
+    state.set("*|*", false);
   }
-  state.set(screen, on);
+  state.set(key, on);
+}
+function stateKey(device, screen) {
+  return `${device || ""}|${screen || "*"}`;
 }
 async function paint(action2, state) {
   for (const a of action2.actions) {
     if (!a.isKey()) continue;
     const s = await a.getSettings();
-    const screen = s.screen || "*";
-    await a.setState(state.get(screen) ? 1 : 0);
+    await a.setState(state.get(stateKey(s.device, s.screen)) ? 1 : 0);
   }
 }
 var RecallPreset = class extends SingletonAction {
@@ -25449,15 +25534,32 @@ var RecallPreset = class extends SingletonAction {
   }
   async onKeyDown(ev) {
     const saved = ev.payload.settings.preset;
+    const device = ev.payload.settings.device;
     await run(ev.action, "Recall preset", async () => {
       if (!saved?.guid) throw new Error("Pick a preset in the button's settings");
+      if (device === "*") {
+        let hits = 0;
+        await onEach("*", async (c2, label) => {
+          const p = (await c2.presets()).find((x) => x.name === saved.name);
+          if (!p) {
+            log.info(`${label} has no preset named ${saved.name}; skipped`);
+            return;
+          }
+          await c2.applyPreset(p);
+          hits++;
+        });
+        if (!hits) throw new Error(`No processor has a preset named ${saved.name}`);
+        log.info(`Recalled preset ${saved.name} on ${hits} processor(s)`);
+        return;
+      }
+      const c = client.forDevice(device);
       let preset = saved;
       try {
-        preset = (await client.presets()).find((p) => p.guid === saved.guid) ?? saved;
+        preset = (await c.presets()).find((p) => p.guid === saved.guid) ?? saved;
       } catch (e) {
         log.warn(`Using saved preset details (${e.message})`);
       }
-      await client.applyPreset(preset);
+      await c.applyPreset(preset);
       log.info(`Recalled preset ${preset.name ?? preset.guid}`);
     });
   }
@@ -25471,11 +25573,12 @@ var Blackout = class extends SingletonAction {
     await paint(this, ftbState);
   }
   async onKeyDown(ev) {
-    const { mode = "toggle", screen = "*", fadeMs = 700 } = ev.payload.settings;
-    const on = nextValue(ftbState, screen, mode);
+    const { mode = "toggle", screen = "*", fadeMs = 700, device } = ev.payload.settings;
+    const key = stateKey(device, device === "*" ? "*" : screen);
+    const on = nextValue(ftbState, key, mode);
     await run(ev.action, "Blackout", async () => {
-      await client.fadeToBlack(await client.resolveScreens(screen), on, Number(fadeMs) || 0);
-      remember(ftbState, screen, on);
+      await onEach(device, async (c) => c.fadeToBlack(await c.resolveScreens(device === "*" ? "*" : screen), on, Number(fadeMs) || 0));
+      remember(ftbState, key, on);
       log.info(`Blackout ${on ? "ON" : "OFF"} (${screen === "*" ? "all screens" : screen})`);
     });
     await paint(this, ftbState);
@@ -25490,11 +25593,12 @@ var Freeze = class extends SingletonAction {
     await paint(this, freezeState);
   }
   async onKeyDown(ev) {
-    const { mode = "toggle", screen = "*" } = ev.payload.settings;
-    const on = nextValue(freezeState, screen, mode);
+    const { mode = "toggle", screen = "*", device } = ev.payload.settings;
+    const key = stateKey(device, device === "*" ? "*" : screen);
+    const on = nextValue(freezeState, key, mode);
     await run(ev.action, "Freeze", async () => {
-      await client.freeze(await client.resolveScreens(screen), on);
-      remember(freezeState, screen, on);
+      await onEach(device, async (c) => c.freeze(await c.resolveScreens(device === "*" ? "*" : screen), on));
+      remember(freezeState, key, on);
       log.info(`Freeze ${on ? "ON" : "OFF"} (${screen === "*" ? "all screens" : screen})`);
     });
     await paint(this, freezeState);
@@ -25506,11 +25610,13 @@ var Freeze = class extends SingletonAction {
 var CustomRequest = class extends SingletonAction {
   manifestId = `${PLUGIN}.custom`;
   async onKeyDown(ev) {
-    const { method = "POST", path: path5 = "", body = "", withLogin = false } = ev.payload.settings;
+    const { method = "POST", path: path5 = "", body = "", withLogin = false, device } = ev.payload.settings;
     await run(ev.action, "Custom request", async () => {
       if (!path5.trim()) throw new Error("Set the request path in the button's settings");
-      const res = await client.raw(method.toUpperCase(), path5.trim(), body, !!withLogin);
-      log.info(`${method} ${path5} \u2192 ${res.slice(0, 200)}`);
+      await onEach(device, async (c, label) => {
+        const res = await c.raw(method.toUpperCase(), path5.trim(), body, !!withLogin);
+        log.info(`${label}: ${method} ${path5} \u2192 ${res.slice(0, 200)}`);
+      });
     });
   }
   async onSendToPlugin(ev) {

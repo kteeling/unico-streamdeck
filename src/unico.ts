@@ -71,13 +71,47 @@ export class UnicoClient {
 	private api: "legacy" | "g4a" | null = null;
 	private g4aScreens: Map<string, { screenId: number; name: string }> = new Map();
 
-	constructor(private conn: ConnectionSettings) {}
+	/**
+	 * @param deviceIp the processor to control. Unico (at conn.host) forwards each call to the
+	 *   processor named in the "ip" header, so one Unico can drive several processors.
+	 *   Defaults to conn.host, i.e. the processor Unico itself runs on.
+	 */
+	constructor(
+		private conn: ConnectionSettings,
+		private readonly deviceIp: string | null = null,
+	) {}
+
+	private children = new Map<string, UnicoClient>();
+
+	/** A client for another processor reached through the same Unico. "" means the main one. */
+	forDevice(ip: string | undefined | null): UnicoClient {
+		if (!ip || ip === this.conn.host) return this;
+		let c = this.children.get(ip);
+		if (!c) {
+			c = new UnicoClient(this.conn, ip);
+			this.children.set(ip, c);
+		}
+		return c;
+	}
+
+	private get targetIp(): string {
+		return this.deviceIp || this.conn.host;
+	}
+
+	/** Processors Unico knows about (from its device list). */
+	async processors(): Promise<{ ip: string; name: string; sn: string }[]> {
+		return (await this.devices())
+			.filter((d) => d.ip)
+			.map((d) => ({ ip: String(d.ip), name: String(d.deviceName ?? d.name ?? d.ip), sn: String(d.SN ?? d.sn ?? "") }));
+	}
 
 	/** Replace connection settings; drops any cached login. */
 	configure(conn: ConnectionSettings): void {
 		const changed = JSON.stringify(conn) !== JSON.stringify(this.conn);
 		this.conn = conn;
+		for (const c of this.children.values()) c.configure(conn);
 		if (changed) {
+			this.children.clear();
 			this.token = null;
 			this.sn = null;
 			this.ucenterNeedsProxy = false;
@@ -87,13 +121,17 @@ export class UnicoClient {
 		}
 	}
 
+	get mainHost(): string {
+		return this.conn.host;
+	}
+
 	get configured(): boolean {
 		return !!this.conn.host;
 	}
 
 	private proxyHeaders(): Record<string, string> {
 		return {
-			ip: this.conn.host,
+			ip: this.targetIp,
 			port: String(DEVICE_PROXY_PORT),
 			protocol: "http",
 			clienttype: "0",
@@ -207,7 +245,8 @@ export class UnicoClient {
 	async deviceSn(): Promise<string> {
 		if (this.sn) return this.sn;
 		const list = await this.devices();
-		const match = list.find((d) => d.ip === this.conn.host) ?? list[0];
+		const match = list.find((d) => d.ip === this.targetIp) ?? (this.deviceIp ? undefined : list[0]);
+		if (!match) throw new UnicoError(`Unico doesn't list a processor at ${this.targetIp}`);
 		const sn = (match?.SN ?? match?.sn) as string | undefined;
 		if (!sn) throw new UnicoError("Couldn't find the controller's serial number in Unico's device list");
 		const protocols = Array.isArray(match?.protocols) ? (match!.protocols as { protocolType?: string }[]) : [];

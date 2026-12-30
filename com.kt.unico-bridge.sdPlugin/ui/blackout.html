@@ -8,7 +8,10 @@
       <option value="off">Blackout off</option>
     </select>
   </label>
-  <label>Screen
+  <label>Processor
+    <select data-setting="device" id="device"><option value="">Connection IP</option></select>
+  </label>
+  <label id="screen-row">Screen
     <select data-setting="screen" id="screen"><option value="*">All screens</option></select>
   </label>
   <label>Fade time (ms)<input data-setting="fadeMs" type="number" min="0" step="100" placeholder="700"></label>
@@ -25,9 +28,15 @@
       if (![...sel.options].some(o => o.value === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${cur}">${cur} (saved)</option>`);
       sel.value = cur;
     });
+    const row = document.getElementById("screen-row");
+    function loadScreens(device) {
+      row.style.display = device === "*" ? "none" : "";
+      PI.send({ event: "getScreens", device });
+    }
+    PI.onDevice(d => { PI.saveSettings({ screen: "*" }); sel.value = "*"; loadScreens(d); });
     PI.onReady(s => {
       if (!s.mode) PI.saveSettings({ mode: "toggle", screen: "*" });
-      PI.send({ event: "getScreens" });
+      loadScreens(PI.device);
     });
   </script>
 </body></html>

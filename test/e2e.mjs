@@ -110,7 +110,7 @@ try {
 	pi("c-preset", { event: "test" }); pi("c-preset", { event: "getPresets" }); pi("c-frz", { event: "getScreens" });
 	await wait(500);
 	const piMsgs = since(n).filter((m) => m.event === "sendToPropertyInspector").map((m) => m.payload);
-	expect(piMsgs.some((p) => p.event === "testResult" && p.ok && /VX-SN-42/.test(p.message)), "Test connection succeeds");
+	expect(piMsgs.some((p) => p.event === "testResult" && p.ok && /VX1000 Pro ✓ 2 screen/.test(p.message)), "Test connection succeeds");
 	expect(piMsgs.some((p) => p.event === "presets" && p.items.length === 2), "PI receives preset list");
 	expect(piMsgs.some((p) => p.event === "screens" && p.items[1].name === "Side"), "PI receives screen list");
 
@@ -132,6 +132,15 @@ try {
 	ftb = calls.slice(n).find((c) => c.url === "/unico/v1/ucenter/screen/ftb");
 	expect(ftb && ftb.json.ftb.enable === 0, "blackout OFF button sends enable 0");
 	expect(since(o).some((m) => m.event === "setState" && m.context === "c-ftb" && m.payload.state === 0), "toggle button returns to normal after OFF");
+
+	// "All processors" blackout and the processor list for the settings panel
+	appear("c-ftb-all", "blackout", { mode: "on", device: "*" });
+	await wait(100);
+	n = calls.length; o = out.length;
+	pi("c-ftb-all", { event: "getProcessors" }); press("c-ftb-all"); await wait(400);
+	ftb = calls.slice(n).find((c) => c.url === "/unico/v1/ucenter/screen/ftb");
+	expect(ftb && ftb.json.ftb.enable === 1 && ftb.json.screenGuidList.join() === "s-A,s-B" && since(o).some((m) => m.event === "showOk" && m.context === "c-ftb-all"), "all-processors blackout reaches every screen");
+	expect(since(o).some((m) => m.event === "sendToPropertyInspector" && m.payload.event === "processors" && m.payload.items[0].name === "VX1000 Pro"), "PI receives processor list");
 
 	// Freeze toggle twice on a single screen
 	n = calls.length;
