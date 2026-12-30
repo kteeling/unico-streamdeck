@@ -25056,7 +25056,7 @@ var dist_default = streamDeck;
 import http from "node:http";
 var UnicoError = class extends Error {
 };
-var DEVICE_PROXY_PORT = 8088;
+var DEFAULT_DEVICE_PORT = 8088;
 function isMissingProxyHeaders(r) {
   const d = r.json?.data;
   return !!r.json && r.json.code !== 0 && typeof d === "string" && d.includes("\u4EE3\u7406\u7684IP");
@@ -25080,11 +25080,14 @@ var UnicoClient = class _UnicoClient {
   /**
    * Which Unico API the controller speaks:
    *  - "legacy": the VX Pro routes the community Companion module uses (/ucenter/screen/ftb, ...).
-   *  - "g4a": newer processors (device-list reports protocolType "G4A", project "defaultProject-nova").
+   *  - "g4a": newer processors (Unico's device list reports protocolType "G4A").
    *    Routes like PUT /screen/ftb, /screen/freeze, /preset/play, taken from the Unico web app itself.
    */
   api = null;
   g4aScreens = /* @__PURE__ */ new Map();
+  /** From Unico's device list: the port Unico forwards to and the project this processor is in. */
+  devicePort = DEFAULT_DEVICE_PORT;
+  deviceProject = null;
   children = /* @__PURE__ */ new Map();
   /** A client for another processor reached through the same Unico. "" means the main one. */
   forDevice(ip) {
@@ -25127,7 +25130,7 @@ var UnicoClient = class _UnicoClient {
   proxyHeaders() {
     return {
       ip: this.targetIp,
-      port: String(DEVICE_PROXY_PORT),
+      port: String(this.devicePort),
       protocol: "http",
       clienttype: "0"
     };
@@ -25179,6 +25182,13 @@ var UnicoClient = class _UnicoClient {
   }
   async login() {
     this.token = null;
+    if (!this.api) {
+      try {
+        const r2 = await this.request("GET", "/unico/v1/ucenter/device-list?clientType=0");
+        if (r2.json?.code === 0) this.learn(r2.json.data?.list ?? []);
+      } catch {
+      }
+    }
     const r = await this.request(
       "POST",
       "/unico/v1/system/auth/login",
@@ -25231,16 +25241,22 @@ var UnicoClient = class _UnicoClient {
   /** Serial number of the controller at the configured IP (falls back to the first device listed). */
   async deviceSn() {
     if (this.sn) return this.sn;
-    const list = await this.devices();
+    this.learn(await this.devices());
+    return this.sn;
+  }
+  /** Pick this client's processor from Unico's device list and note its serial, API style, port and project. */
+  learn(list) {
     const match = list.find((d) => d.ip === this.targetIp) ?? (this.deviceIp ? void 0 : list[0]);
     if (!match) throw new UnicoError(`Unico doesn't list a processor at ${this.targetIp}`);
-    const sn = match?.SN ?? match?.sn;
+    const sn = match.SN ?? match.sn;
     if (!sn) throw new UnicoError("Couldn't find the controller's serial number in Unico's device list");
-    const protocols = Array.isArray(match?.protocols) ? match.protocols : [];
-    const project = match?.projectInfo?.identify ?? "";
-    this.api = protocols.some((p) => p.protocolType === "G4A") || project.endsWith("-nova") ? "g4a" : "legacy";
+    const protocols = Array.isArray(match.protocols) ? match.protocols : [];
+    const project = match.projectInfo?.identify ?? "";
+    this.api = protocols.some((p) => p.protocolType === "G4A") ? "g4a" : "legacy";
+    const http2 = protocols.find((p) => p.linkType === "http" && Number(p.port) > 0);
+    this.devicePort = http2 ? Number(http2.port) : DEFAULT_DEVICE_PORT;
+    this.deviceProject = project || null;
     this.sn = sn;
-    return sn;
   }
   async apiKind() {
     if (!this.api) await this.deviceSn();
@@ -25251,8 +25267,8 @@ var UnicoClient = class _UnicoClient {
     return this.check(await this.authed(method, path5, body, what), what);
   }
   /**
-   * Unico's project ID differs by hardware: the community module's VX Pro used "defaultProject-vx",
-   * kt's controllers export "defaultProject-nova". Try each and remember the first that lists screens.
+   * Legacy screen list needs Unico's project ID. Use the one Unico's device list reports, then fall back
+   * to the known defaults ("defaultProject-vx" on VX Pro, "defaultProject-nova" on newer processors).
    */
   projectId = null;
   static PROJECT_IDS = ["defaultProject-nova", "defaultProject-vx"];
@@ -25271,7 +25287,7 @@ var UnicoClient = class _UnicoClient {
       }
       return out;
     }
-    const ids = this.projectId ? [this.projectId] : _UnicoClient.PROJECT_IDS;
+    const ids = this.projectId ? [this.projectId] : [...new Set([this.deviceProject, ..._UnicoClient.PROJECT_IDS].filter((x) => !!x))];
     let lastError = null;
     for (const id of ids) {
       try {

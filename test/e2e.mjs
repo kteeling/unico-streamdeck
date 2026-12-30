@@ -29,9 +29,9 @@ const unico = http.createServer((req, res) => {
 		// STRICT=1 mimics newer Unico firmware: /ucenter routes (other than device-list) need proxy headers.
 		if (process.env.STRICT && req.url.startsWith("/unico/v1/ucenter/") && !req.url.startsWith("/unico/v1/ucenter/device-list") && !proxied)
 			return send({ code: 500, data: "请在headers中传入你要代理的IP", message: "failed" });
-		if (req.url.startsWith("/unico/v1/ucenter/device-list")) return send(ok({ list: [{ SN: "VX-SN-42", name: "VX1000 Pro", ip: "127.0.0.1" }] }));
+		if (req.url.startsWith("/unico/v1/ucenter/device-list")) return send(ok({ list: [{ SN: "VX-SN-42", name: "VX1000 Pro", ip: "127.0.0.1", projectInfo: { identify: process.env.STRICT ? "defaultProject-nova" : "church-vx" } }] }));
 		if (req.url.startsWith("/unico/v1/ucenter/screen/normal-screen")) {
-			const want = process.env.STRICT ? "defaultProject-nova" : "defaultProject-vx";
+			const want = process.env.STRICT ? "defaultProject-nova" : "church-vx";
 			if (!req.url.includes(`projectId=${want}`)) return send(ok({ list: [] }));
 		}
 		if (req.url.startsWith("/unico/v1/ucenter/screen/normal-screen")) return send(ok({ list: [{ guid: "s-A", name: "Main" }, { guid: "s-B", name: "Side" }] }));

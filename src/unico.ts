@@ -1,4 +1,4 @@
-// HTTP client for the NovaStar Unico web interface built into VX Pro controllers.
+// HTTP client for the NovaStar Unico web interface (built into VX Pro controllers and newer processors).
 //
 // The endpoints come from the MIT-licensed community Companion module
 // (github.com/colin-cd72/companion-module-novastar-vx-pro), which reverse-engineered
@@ -49,7 +49,7 @@ interface UnicoResponse {
 
 export class UnicoError extends Error {}
 
-const DEVICE_PROXY_PORT = 8088; // Unico proxies authenticated calls to the device on 8088
+const DEFAULT_DEVICE_PORT = 8088; // device port Unico forwards to, unless its device list says otherwise
 
 /** Unico's reply when a route needs the proxy headers: "please pass the IP to proxy in the headers". */
 function isMissingProxyHeaders(r: UnicoResponse): boolean {
@@ -65,11 +65,14 @@ export class UnicoClient {
 	/**
 	 * Which Unico API the controller speaks:
 	 *  - "legacy": the VX Pro routes the community Companion module uses (/ucenter/screen/ftb, ...).
-	 *  - "g4a": newer processors (device-list reports protocolType "G4A", project "defaultProject-nova").
+	 *  - "g4a": newer processors (Unico's device list reports protocolType "G4A").
 	 *    Routes like PUT /screen/ftb, /screen/freeze, /preset/play, taken from the Unico web app itself.
 	 */
 	private api: "legacy" | "g4a" | null = null;
 	private g4aScreens: Map<string, { screenId: number; name: string }> = new Map();
+	/** From Unico's device list: the port Unico forwards to and the project this processor is in. */
+	private devicePort = DEFAULT_DEVICE_PORT;
+	private deviceProject: string | null = null;
 
 	/**
 	 * @param deviceIp the processor to control. Unico (at conn.host) forwards each call to the
@@ -132,7 +135,7 @@ export class UnicoClient {
 	private proxyHeaders(): Record<string, string> {
 		return {
 			ip: this.targetIp,
-			port: String(DEVICE_PROXY_PORT),
+			port: String(this.devicePort),
 			protocol: "http",
 			clienttype: "0",
 		};
@@ -188,6 +191,16 @@ export class UnicoClient {
 
 	async login(): Promise<void> {
 		this.token = null;
+		// Learn the device port first so the login is forwarded to the right place.
+		// Plain request (not open()) so this can't loop back into login.
+		if (!this.api) {
+			try {
+				const r = await this.request("GET", "/unico/v1/ucenter/device-list?clientType=0");
+				if (r.json?.code === 0) this.learn(r.json.data?.list ?? []);
+			} catch {
+				/* fall back to the default port */
+			}
+		}
 		const r = await this.request(
 			"POST",
 			"/unico/v1/system/auth/login",
@@ -244,16 +257,23 @@ export class UnicoClient {
 	/** Serial number of the controller at the configured IP (falls back to the first device listed). */
 	async deviceSn(): Promise<string> {
 		if (this.sn) return this.sn;
-		const list = await this.devices();
+		this.learn(await this.devices());
+		return this.sn!;
+	}
+
+	/** Pick this client's processor from Unico's device list and note its serial, API style, port and project. */
+	private learn(list: Device[]): void {
 		const match = list.find((d) => d.ip === this.targetIp) ?? (this.deviceIp ? undefined : list[0]);
 		if (!match) throw new UnicoError(`Unico doesn't list a processor at ${this.targetIp}`);
-		const sn = (match?.SN ?? match?.sn) as string | undefined;
+		const sn = (match.SN ?? match.sn) as string | undefined;
 		if (!sn) throw new UnicoError("Couldn't find the controller's serial number in Unico's device list");
-		const protocols = Array.isArray(match?.protocols) ? (match!.protocols as { protocolType?: string }[]) : [];
-		const project = (match?.projectInfo as { identify?: string } | undefined)?.identify ?? "";
-		this.api = protocols.some((p) => p.protocolType === "G4A") || project.endsWith("-nova") ? "g4a" : "legacy";
+		const protocols = Array.isArray(match.protocols) ? (match.protocols as { protocolType?: string; linkType?: string; port?: number }[]) : [];
+		const project = (match.projectInfo as { identify?: string } | undefined)?.identify ?? "";
+		this.api = protocols.some((p) => p.protocolType === "G4A") ? "g4a" : "legacy";
+		const http = protocols.find((p) => p.linkType === "http" && Number(p.port) > 0);
+		this.devicePort = http ? Number(http.port) : DEFAULT_DEVICE_PORT;
+		this.deviceProject = project || null;
 		this.sn = sn;
-		return sn;
 	}
 
 	private async apiKind(): Promise<"legacy" | "g4a"> {
@@ -267,8 +287,8 @@ export class UnicoClient {
 	}
 
 	/**
-	 * Unico's project ID differs by hardware: the community module's VX Pro used "defaultProject-vx",
-	 * kt's controllers export "defaultProject-nova". Try each and remember the first that lists screens.
+	 * Legacy screen list needs Unico's project ID. Use the one Unico's device list reports, then fall back
+	 * to the known defaults ("defaultProject-vx" on VX Pro, "defaultProject-nova" on newer processors).
 	 */
 	private projectId: string | null = null;
 	private static readonly PROJECT_IDS = ["defaultProject-nova", "defaultProject-vx"];
@@ -288,7 +308,7 @@ export class UnicoClient {
 			}
 			return out;
 		}
-		const ids = this.projectId ? [this.projectId] : UnicoClient.PROJECT_IDS;
+		const ids = this.projectId ? [this.projectId] : [...new Set([this.deviceProject, ...UnicoClient.PROJECT_IDS].filter((x): x is string => !!x))];
 		let lastError: unknown = null;
 		for (const id of ids) {
 			try {

@@ -1,5 +1,5 @@
 // Checks the client against a fake controller that speaks the newer "G4A" Unico API,
-// using requests captured from a real Unico web page (CENTER processor, Dec 2026).
+// using requests captured from a real Unico web page (two-processor system, Dec 2026).
 // Run: npx esbuild src/unico.ts --bundle --platform=node --format=esm --outfile=test/.unico.mjs && node test/g4a.mjs
 import http from "node:http";
 import { UnicoClient } from "./.unico.mjs";
@@ -14,11 +14,11 @@ const server = http.createServer((req, res) => {
 		const json = body ? JSON.parse(body) : null;
 		calls.push({ method: req.method, url: req.url, headers: req.headers, json });
 		const send = (o) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
-		const proxied = ["127.0.0.1", "10.0.15.24"].includes(req.headers.ip) && req.headers.port === "8088";
-		const sides = req.headers.ip === "10.0.15.24";
+		const proxied = (req.headers.ip === "127.0.0.1" && req.headers.port === "8088") || (req.headers.ip === "192.168.0.24" && req.headers.port === "8099");
+		const sides = req.headers.ip === "192.168.0.24";
 		if (req.url.startsWith("/unico/v1/ucenter/device-list"))
-			return send(ok({ list: [{ modelId: 25130, SN: "25529S000000068", deviceName: "CENTER", ip: "127.0.0.1", protocols: [{ port: 8088, linkType: "http", protocolType: "G4A" }], projectInfo: { identify: "defaultProject-nova" } },
-				{ modelId: 25131, SN: "25528S000000697", deviceName: "SIDES", ip: "10.0.15.24", protocols: [{ port: 8088, linkType: "http", protocolType: "G4A" }], projectInfo: { identify: "defaultProject-nova" } }] }));
+			return send(ok({ list: [{ modelId: 25130, SN: "TEST-SN-A", deviceName: "CENTER", ip: "127.0.0.1", protocols: [{ port: 8088, linkType: "http", protocolType: "G4A" }], projectInfo: { identify: "defaultProject-nova" } },
+				{ modelId: 25131, SN: "TEST-SN-B", deviceName: "SIDES", ip: "192.168.0.24", protocols: [{ port: 8099, linkType: "http", protocolType: "G4A" }], projectInfo: { identify: "defaultProject-nova" } }] }));
 		if (!proxied) return send({ code: 500, data: "请在headers中传入你要代理的IP", message: "failed" });
 		if (req.url === "/unico/v1/system/auth/login") {
 			if (json.username !== "admin" || Buffer.from(json.password, "base64").toString() !== "123456") return send({ code: 8274, message: "" });
@@ -43,7 +43,7 @@ const last = (url) => calls.filter((c) => c.url === url).at(-1);
 try {
 	// Empty password field falls back to Unico's default, as the web page uses.
 	const c = new UnicoClient({ host: "127.0.0.1", port, username: "", password: "" });
-	expect((await c.deviceSn()) === "25529S000000068", "reads serial number");
+	expect((await c.deviceSn()) === "TEST-SN-A", "reads serial number");
 	const screens = await c.screens();
 	expect(screens.length === 1 && screens[0].guid === "2" && screens[0].name === "screen1", "lists screens, skipping the MVR output");
 	const presets = await c.presets();
@@ -60,14 +60,15 @@ try {
 	expect(JSON.stringify(last("/unico/v1/screen/freeze").json) === JSON.stringify([{ screenId: 2, freeze: 0, screenName: "screen1" }]), "freeze matches the web page's request");
 
 	// Second processor, reached through the same Unico with its own login.
-	const sidesClient = c.forDevice("10.0.15.24");
-	expect((await c.processors()).map((p) => `${p.name}@${p.ip}`).join() === "CENTER@127.0.0.1,SIDES@10.0.15.24", "lists both processors");
-	expect((await sidesClient.deviceSn()) === "25528S000000697", "second processor's serial number");
+	const sidesClient = c.forDevice("192.168.0.24");
+	expect((await c.processors()).map((p) => `${p.name}@${p.ip}`).join() === "CENTER@127.0.0.1,SIDES@192.168.0.24", "lists both processors");
+	expect((await sidesClient.deviceSn()) === "TEST-SN-B", "second processor's serial number");
 	expect((await sidesClient.screens())[0].name === "sides", "second processor's screens");
 	await sidesClient.fadeToBlack(["2"], true, 500);
 	const f24 = last("/unico/v1/screen/ftb");
-	expect(f24.headers.ip === "10.0.15.24" && f24.headers.authorization === TOKEN + "-24" && f24.json[0].screenName === "sides", "blackout on the second processor goes to its IP with its own login");
-	expect(c.forDevice("10.0.15.24") === sidesClient && c.forDevice("") === c, "processor clients are reused");
+	expect(f24.headers.ip === "192.168.0.24" && f24.headers.authorization === TOKEN + "-24" && f24.json[0].screenName === "sides", "blackout on the second processor goes to its IP with its own login");
+	expect(f24.headers.port === "8099", "device port is taken from Unico's device list");
+	expect(c.forDevice("192.168.0.24") === sidesClient && c.forDevice("") === c, "processor clients are reused");
 	let nf = "";
 	try { await c.forDevice("10.9.9.9").deviceSn(); } catch (e) { nf = e.message; }
 	expect(/doesn't list a processor at 10.9.9.9/.test(nf), "unknown processor IP is reported");

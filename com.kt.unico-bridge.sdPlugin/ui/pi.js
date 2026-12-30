@@ -13,7 +13,7 @@
 	const CONNECTION_HTML = `
 <details class="conn" id="conn-details">
   <summary>Controller connection <span id="conn-status"></span></summary>
-  <label>Unico IP<input data-global="host" placeholder="10.0.15.23"></label>
+  <label>Unico IP<input data-global="host" placeholder="192.168.0.10"></label>
   <label>Unico port<input data-global="port" placeholder="19999" inputmode="numeric"></label>
   <label>Username<input data-global="username" placeholder="admin"></label>
   <label>Password<input data-global="password" type="password" placeholder="123456 (default)"></label>

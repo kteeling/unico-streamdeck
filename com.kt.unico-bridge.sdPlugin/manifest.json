@@ -1,8 +1,8 @@
 {
   "Name": "NovaStar Unico",
-  "Version": "0.3.0.0",
+  "Version": "0.3.1.0",
   "Author": "kt",
-  "Description": "Trigger NovaStar VX Pro controllers (via the built-in Unico web interface): recall presets, blackout, freeze, and custom Unico requests.",
+  "Description": "Control NovaStar processors managed by Unico (VX Pro and newer models): recall presets, blackout, freeze and custom Unico requests, on one processor or all of them.",
   "UUID": "com.kt.unico-bridge",
   "Icon": "imgs/plugin",
   "Category": "NovaStar Unico",
@@ -30,7 +30,7 @@
     {
       "UUID": "com.kt.unico-bridge.preset",
       "Name": "Recall Preset",
-      "Tooltip": "Load a preset on the VX Pro",
+      "Tooltip": "Load a preset on a NovaStar processor",
       "Icon": "imgs/preset",
       "PropertyInspectorPath": "ui/preset.html",
       "Controllers": [
