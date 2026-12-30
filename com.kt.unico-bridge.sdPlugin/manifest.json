@@ -1,6 +1,6 @@
 {
   "Name": "NovaStar Unico",
-  "Version": "0.1.2.0",
+  "Version": "0.2.0.0",
   "Author": "kt",
   "Description": "Trigger NovaStar VX Pro controllers (via the built-in Unico web interface): recall presets, blackout, freeze, and custom Unico requests.",
   "UUID": "com.kt.unico-bridge",

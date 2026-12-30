@@ -25070,6 +25070,14 @@ var UnicoClient = class _UnicoClient {
   sn = null;
   /** Some Unico versions also want proxy headers (and a login) on the /ucenter routes. */
   ucenterNeedsProxy = false;
+  /**
+   * Which Unico API the controller speaks:
+   *  - "legacy": the VX Pro routes the community Companion module uses (/ucenter/screen/ftb, ...).
+   *  - "g4a": newer processors (device-list reports protocolType "G4A", project "defaultProject-nova").
+   *    Routes like PUT /screen/ftb, /screen/freeze, /preset/play, taken from the Unico web app itself.
+   */
+  api = null;
+  g4aScreens = /* @__PURE__ */ new Map();
   /** Replace connection settings; drops any cached login. */
   configure(conn) {
     const changed = JSON.stringify(conn) !== JSON.stringify(this.conn);
@@ -25079,6 +25087,8 @@ var UnicoClient = class _UnicoClient {
       this.sn = null;
       this.ucenterNeedsProxy = false;
       this.projectId = null;
+      this.api = null;
+      this.g4aScreens.clear();
     }
   }
   get configured() {
@@ -25144,11 +25154,16 @@ var UnicoClient = class _UnicoClient {
       "/unico/v1/system/auth/login",
       {
         username: this.conn.username || "admin",
-        password: Buffer.from(this.conn.password ?? "123456", "utf8").toString("base64")
+        password: Buffer.from(this.conn.password || "123456", "utf8").toString("base64")
       },
       this.proxyHeaders()
     );
-    const data = this.check(r, "Login");
+    let data;
+    try {
+      data = this.check(r, "Login");
+    } catch (e) {
+      throw new UnicoError(`${e.message}. Check the Unico username and password (Unico's default is admin / 123456).`);
+    }
     if (!data?.token) throw new UnicoError("Login returned no token");
     this.token = data.token;
   }
@@ -25190,8 +25205,19 @@ var UnicoClient = class _UnicoClient {
     const match = list.find((d) => d.ip === this.conn.host) ?? list[0];
     const sn = match?.SN ?? match?.sn;
     if (!sn) throw new UnicoError("Couldn't find the controller's serial number in Unico's device list");
+    const protocols = Array.isArray(match?.protocols) ? match.protocols : [];
+    const project = match?.projectInfo?.identify ?? "";
+    this.api = protocols.some((p) => p.protocolType === "G4A") || project.endsWith("-nova") ? "g4a" : "legacy";
     this.sn = sn;
     return sn;
+  }
+  async apiKind() {
+    if (!this.api) await this.deviceSn();
+    return this.api;
+  }
+  /** Call a G4A route (always via the proxy headers, with login). Returns the response data. */
+  async g4a(method, path5, body, what) {
+    return this.check(await this.authed(method, path5, body, what), what);
   }
   /**
    * Unico's project ID differs by hardware: the community module's VX Pro used "defaultProject-vx",
@@ -25200,6 +25226,20 @@ var UnicoClient = class _UnicoClient {
   projectId = null;
   static PROJECT_IDS = ["defaultProject-nova", "defaultProject-vx"];
   async screens() {
+    if (await this.apiKind() === "g4a") {
+      const data = await this.g4a("GET", "/unico/v1/screen/list-detail", void 0, "Screen list");
+      const list = data?.list ?? [];
+      this.g4aScreens.clear();
+      const out = [];
+      for (const sc of list) {
+        if (sc?.screenIdObj?.type === 8) continue;
+        const name = String(sc?.general?.name ?? `Screen ${sc.screenId}`).trim();
+        const guid3 = String(sc.screenId);
+        this.g4aScreens.set(guid3, { screenId: Number(sc.screenId), name: sc?.general?.name ?? name });
+        out.push({ guid: guid3, name });
+      }
+      return out;
+    }
     const ids = this.projectId ? [this.projectId] : _UnicoClient.PROJECT_IDS;
     let lastError = null;
     for (const id of ids) {
@@ -25218,6 +25258,14 @@ var UnicoClient = class _UnicoClient {
     return [];
   }
   async presets() {
+    if (await this.apiKind() === "g4a") {
+      const data = await this.g4a("GET", "/unico/v1/preset/list-detail", void 0, "Preset list");
+      return (data?.list ?? []).map((p) => ({
+        guid: String(p.presetId),
+        name: p?.general?.name ?? `Preset ${Number(p?.presetIdObj?.id ?? 0) + 1}`,
+        presetId: p.presetId
+      }));
+    }
     const r = await this.authed("GET", "/unico/v1/preset", void 0, "Preset list");
     return this.check(r, "Preset list")?.list ?? [];
   }
@@ -25229,6 +25277,15 @@ var UnicoClient = class _UnicoClient {
     return guids;
   }
   async applyPreset(preset) {
+    if (await this.apiKind() === "g4a") {
+      const presetId = Number(preset.presetId ?? preset.guid);
+      await this.g4a("PUT", "/unico/v1/preset/play", {
+        presetId,
+        sceneType: 2
+        /* PGM */
+      }, "Preset recall");
+      return;
+    }
     const sn = await this.deviceSn();
     const targetRegion = preset.sourceRegion || preset.currentRegion || 2;
     const body = [
@@ -25249,11 +25306,30 @@ var UnicoClient = class _UnicoClient {
     ];
     this.check(await this.open("POST", "/unico/v1/ucenter/preset/apply", body, "Preset recall"), "Preset recall");
   }
+  /** Screen entries for G4A calls, which want the numeric id and the screen's name. */
+  async g4aTargets(screenGuids) {
+    if (screenGuids.some((g) => !this.g4aScreens.has(g))) await this.screens();
+    return screenGuids.map((g) => {
+      const sc = this.g4aScreens.get(g);
+      if (!sc) throw new UnicoError(`Screen ${g} not found on the controller`);
+      return { screenId: sc.screenId, screenName: sc.name };
+    });
+  }
   async fadeToBlack(screenGuids, enable, timeMs = 700) {
+    if (await this.apiKind() === "g4a") {
+      const body2 = (await this.g4aTargets(screenGuids)).map((t) => ({ screenId: t.screenId, ftb: { enable: enable ? 1 : 0, time: timeMs }, screenName: t.screenName }));
+      await this.g4a("PUT", "/unico/v1/screen/ftb", body2, "Blackout");
+      return;
+    }
     const body = { ftb: { enable: enable ? 1 : 0, time: timeMs }, screenGuidList: screenGuids };
     this.check(await this.open("POST", "/unico/v1/ucenter/screen/ftb", body, "Blackout"), "Blackout");
   }
   async freeze(screenGuids, enable) {
+    if (await this.apiKind() === "g4a") {
+      const body2 = (await this.g4aTargets(screenGuids)).map((t) => ({ screenId: t.screenId, freeze: enable ? 1 : 0, screenName: t.screenName }));
+      await this.g4a("PUT", "/unico/v1/screen/freeze", body2, "Freeze");
+      return;
+    }
     const body = { freeze: enable ? 1 : 0, screenGuidList: screenGuids };
     this.check(await this.open("POST", "/unico/v1/ucenter/screen/freeze", body, "Freeze"), "Freeze");
   }
@@ -25273,7 +25349,8 @@ var UnicoClient = class _UnicoClient {
         throw new UnicoError("Request body isn't valid JSON");
       }
     }
-    const r = withLogin ? await this.authed(method, path5, body, "Custom request") : await this.open(method, path5, body, "Custom request");
+    const useLogin = withLogin || await this.apiKind() === "g4a";
+    const r = useLogin ? await this.authed(method, path5, body, "Custom request") : await this.open(method, path5, body, "Custom request");
     if (r.status >= 400 || r.json && typeof r.json.code === "number" && r.json.code !== 0) {
       throw new UnicoError(`Custom request failed (HTTP ${r.status}): ${r.json?.msg ?? r.body.slice(0, 200)}`);
     }

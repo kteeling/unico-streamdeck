@@ -3,3 +3,4 @@ dist/
 *.streamDeckPlugin
 .DS_Store
 *.log
+test/.unico.mjs

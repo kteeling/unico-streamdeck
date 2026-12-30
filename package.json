@@ -1,6 +1,6 @@
 {
   "name": "unico-streamdeck",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Stream Deck plugin for NovaStar VX Pro controllers via Unico",
   "scripts": {
     "typecheck": "tsc -p .",
